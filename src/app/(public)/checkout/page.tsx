@@ -95,7 +95,8 @@ function CheckoutContent() {
     const cleaned = cleanPhoneNumber(phone);
     if (cleaned.length >= 8) {
       try {
-        const res = await fetch(`/api/customers?phone=${cleaned}`);
+        const slugQuery = tenantSlug ? `&restaurantSlug=${encodeURIComponent(tenantSlug)}` : '';
+        const res = await fetch(`/api/customers?phone=${encodeURIComponent(cleaned)}${slugQuery}`);
         const data = await res.json();
         if (data.success && data.data) {
           const cust = data.data;

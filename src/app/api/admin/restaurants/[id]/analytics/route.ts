@@ -1,41 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { prisma } from '@/lib/prisma';
+import { verifyTenantAdminAccess } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
-
-function getAuthorizedUser() {
-  const cookieStore = cookies();
-  const sessionCookie = cookieStore.get('auth_session');
-  if (!sessionCookie || !sessionCookie.value) return null;
-
-  try {
-    return JSON.parse(sessionCookie.value);
-  } catch {
-    return null;
-  }
-}
 
 export async function GET(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
-    const user = getAuthorizedUser();
-    if (!user) {
-      return NextResponse.json(
-        { success: false, message: 'No autenticado.' },
-        { status: 401 }
-      );
-    }
-
     const restaurantId = params.id;
-
-    // Verificar permisos: Superadmin o Store Admin asignado a este tenant
-    if (user.role !== 'SUPERADMIN' && user.restaurantId !== restaurantId) {
+    const access = await verifyTenantAdminAccess(restaurantId);
+    if (!access.authorized) {
       return NextResponse.json(
-        { success: false, message: 'Acceso no autorizado para este restaurante.' },
-        { status: 403 }
+        { success: false, message: access.error || 'Acceso no autorizado para este restaurante.' },
+        { status: access.status || 403 }
       );
     }
 

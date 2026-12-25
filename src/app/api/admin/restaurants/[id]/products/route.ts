@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidateTag } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { verifyTenantAdminAccess } from '@/lib/auth';
 
@@ -79,9 +80,9 @@ export async function POST(
     const body = await req.json();
     const { categoryId, name, description, price, imageUrl, isActive } = body;
 
-    if (!categoryId || !name || price === undefined) {
+    if (!categoryId || !name || price === undefined || Number.isNaN(Number(price)) || Number(price) < 0) {
       return NextResponse.json(
-        { success: false, message: 'Categoría, nombre y precio son campos requeridos' },
+        { success: false, message: 'Categoría, nombre y precio válido (>= 0) son campos requeridos' },
         { status: 400 }
       );
     }
@@ -102,6 +103,8 @@ export async function POST(
         },
       },
     });
+
+    revalidateTag('tenant-catalog');
 
     return NextResponse.json(
       { success: true, message: 'Producto creado con éxito', data: newProduct },
@@ -158,6 +161,8 @@ export async function PATCH(
       },
     });
 
+    revalidateTag('tenant-catalog');
+
     return NextResponse.json({
       success: true,
       message: 'Producto actualizado con éxito',
@@ -209,6 +214,8 @@ export async function DELETE(
     await prisma.product.delete({
       where: { id: productId, restaurantId: params.id },
     });
+
+    revalidateTag('tenant-catalog');
 
     return NextResponse.json({
       success: true,

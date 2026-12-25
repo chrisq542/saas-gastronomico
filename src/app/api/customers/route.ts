@@ -23,13 +23,16 @@ const customerSchema = z.object({
     .optional(),
 });
 
-// GET: Buscar cliente por teléfono o RUT
+// GET: Buscar cliente por teléfono o RUT (aislado por tenant)
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const phone = searchParams.get('phone');
     const rut = searchParams.get('rut');
-    const restaurantId = searchParams.get('restaurantId');
+    const restaurantIdParam = searchParams.get('restaurantId');
+    const restaurantSlug =
+      searchParams.get('restaurantSlug') || request.headers.get('x-tenant-slug');
+    const customDomain = request.headers.get('x-custom-domain');
 
     if (!phone && !rut) {
       return NextResponse.json(
@@ -38,11 +41,31 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    let restaurantId = restaurantIdParam || null;
+    if (!restaurantId && restaurantSlug) {
+      const rest = await prisma.restaurant.findUnique({
+        where: { slug: restaurantSlug },
+        select: { id: true },
+      });
+      restaurantId = rest?.id || null;
+    } else if (!restaurantId && customDomain) {
+      const rest = await prisma.restaurant.findUnique({
+        where: { customDomain },
+        select: { id: true },
+      });
+      restaurantId = rest?.id || null;
+    }
+
+    // Evitar fugas cross-tenant cuando no se resuelve un restaurante válido
+    if (!restaurantId) {
+      return NextResponse.json({ success: true, data: null }, { status: 200 });
+    }
+
     const cleanedPhone = phone ? cleanPhoneNumber(phone) : undefined;
 
     const customer = await prisma.customer.findFirst({
       where: {
-        ...(restaurantId ? { restaurantId } : {}),
+        restaurantId,
         OR: [
           ...(cleanedPhone ? [{ phone: cleanedPhone }] : []),
           ...(rut ? [{ rut }] : []),
@@ -91,7 +114,13 @@ export async function POST(request: NextRequest) {
       const demoRestaurant = await prisma.restaurant.findFirst({
         where: { slug: 'sas-burger' },
       });
-      restaurantId = demoRestaurant?.id || 'a1111111-1111-1111-1111-111111111111';
+      if (!demoRestaurant) {
+        return NextResponse.json(
+          { success: false, error: 'Restaurante no encontrado' },
+          { status: 404 }
+        );
+      }
+      restaurantId = demoRestaurant.id;
     }
 
     // Buscar si ya existe por teléfono dentro de este restaurante

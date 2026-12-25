@@ -102,6 +102,14 @@ export async function GET(request: NextRequest) {
       orderBy: { createdAt: 'desc' },
       take: limit,
       include: {
+        restaurant: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            phone: true,
+          },
+        },
         customer: {
           include: { addresses: true },
         },
@@ -111,7 +119,33 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    return NextResponse.json({ success: true, data: orders });
+    const normalizedOrders = orders.map((order) => {
+      const latestAddress = order.customer?.addresses?.[0];
+      return {
+        ...order,
+        orderType: order.deliveryType,
+        subtotal: Number(order.subtotal),
+        deliveryFee: Number(order.deliveryFee),
+        total: Number(order.total),
+        address: latestAddress
+          ? {
+              street: latestAddress.address,
+              number: '',
+              city: latestAddress.commune,
+              reference: latestAddress.reference,
+            }
+          : undefined,
+        items: order.items.map((it) => ({
+          ...it,
+          productName: it.product?.name || 'Producto',
+          unitPrice: Number(it.unitPrice),
+          subtotal: Number(it.unitPrice) * it.quantity,
+          options: (it.options as any) || null,
+        })),
+      };
+    });
+
+    return NextResponse.json({ success: true, data: normalizedOrders });
   } catch (error: any) {
     console.error('Error fetching orders:', error);
     return NextResponse.json(
@@ -155,7 +189,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    if (!restaurant) {
+    if (!data.restaurantId && !targetSlug && !customDomain && !restaurant) {
       restaurant = await prisma.restaurant.findFirst({
         where: { slug: 'sas-burger' },
       });
@@ -172,215 +206,180 @@ export async function POST(request: NextRequest) {
 
     let formattedOrder: any;
 
-    try {
-      const productIds = Array.from(new Set(data.items.map((i) => i.productId)));
-      const dbProducts = await prisma.product.findMany({
-        where: {
-          id: { in: productIds },
-          restaurantId,
-          isActive: true,
+    const productIds = Array.from(new Set(data.items.map((i) => i.productId)));
+    const dbProducts = await prisma.product.findMany({
+      where: {
+        id: { in: productIds },
+        restaurantId,
+        isActive: true,
+      },
+      include: {
+        optionGroups: {
+          include: {
+            options: true,
+          },
         },
+      },
+    });
+
+    if (dbProducts.length !== productIds.length) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Uno o más productos del carrito no pertenecen a este local o ya no están disponibles. Por favor actualiza tu carrito.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const productMap = new Map(dbProducts.map((p) => [p.id, p]));
+
+    const createdOrder = await prisma.$transaction(async (tx) => {
+      let customer = await tx.customer.findFirst({
+        where: { restaurantId, phone: cleanPhone },
+        include: { addresses: true },
       });
 
-      if (dbProducts.length !== productIds.length) {
-        return NextResponse.json(
-          {
-            success: false,
-            error:
-              'Uno o más productos del carrito no pertenecen a este local o ya no están disponibles. Por favor actualiza tu carrito.',
+      if (customer) {
+        customer = await tx.customer.update({
+          where: { id: customer.id },
+          data: {
+            name: data.customer.name,
+            rut: data.customer.rut || customer.rut,
           },
-          { status: 400 }
-        );
-      }
-
-      const productMap = new Map(dbProducts.map((p) => [p.id, p]));
-
-      const createdOrder = await prisma.$transaction(async (tx) => {
-        let customer = await tx.customer.findFirst({
-          where: { restaurantId, phone: cleanPhone },
           include: { addresses: true },
         });
-
-        if (customer) {
-          customer = await tx.customer.update({
-            where: { id: customer.id },
-            data: {
-              name: data.customer.name,
-              rut: data.customer.rut || customer.rut,
-            },
-            include: { addresses: true },
-          });
-        } else {
-          customer = await tx.customer.create({
-            data: {
-              restaurantId,
-              name: data.customer.name,
-              phone: cleanPhone,
-              rut: data.customer.rut,
-            },
-            include: { addresses: true },
-          });
-        }
-
-        if (data.orderType === 'DELIVERY' && data.address) {
-          const existingAddresses = customer.addresses || [];
-          if (existingAddresses.length < 3) {
-            const fullAddressText =
-              data.address.address ||
-              `${data.address.street || ''} ${data.address.number || ''} ${
-                data.address.apartment ? 'Depto ' + data.address.apartment : ''
-              }`.trim();
-
-            await tx.address.create({
-              data: {
-                customerId: customer.id,
-                address: fullAddressText || 'Dirección de Entrega',
-                commune: data.address.commune || data.address.city || 'Santiago',
-                reference: data.address.reference,
-              },
-            });
-          }
-        }
-
-        let subtotal = 0;
-        const orderItemsData = data.items.map((item) => {
-const prod = productMap.get(item.productId);
-          const basePrice = prod ? Number(prod.price) : 8990;
-          const optionsPrice = (item.options || []).reduce(
-            (sum, o) => sum + (Number(o.price) || 0),
-            0
-          );
-          const priceNum = basePrice + optionsPrice;
-          const itemSubtotal = priceNum * item.quantity;
-          subtotal += itemSubtotal;
-
-          let fullNotes = item.notes || '';
-          if (item.options && item.options.length > 0) {
-            const modsText = item.options
-              .map((o) => (o.price > 0 ? `+ ${o.name} ($${o.price})` : o.name))
-              .join(', ');
-            fullNotes = fullNotes ? `[${modsText}] ${fullNotes}` : `[${modsText}]`;
-          }
-
-          return {
-            productId: item.productId,
-            quantity: item.quantity,
-            unitPrice: priceNum,
-            notes: fullNotes || null,
-            options: item.options ? (item.options as any) : null,
-          };
-        });
-
-        const deliveryFee =
-          data.orderType === 'DELIVERY'
-            ? Number(2000) //TODO: agregar valor del delivery por tenant
-            : 0;
-        const total = subtotal + deliveryFee;
-
-        const order = await tx.order.create({
+      } else {
+        customer = await tx.customer.create({
           data: {
             restaurantId,
-            customerId: customer.id,
-            status: 'PENDING',
-            deliveryType: data.orderType,
-            paymentMethod: data.paymentMethod,
-            subtotal: subtotal,
-            deliveryFee: deliveryFee,
-            total: total,
-            notes: data.notes,
-            items: {
-              create: orderItemsData,
-            },
+            name: data.customer.name,
+            phone: cleanPhone,
+            rut: data.customer.rut,
           },
-          include: {
-            customer: {
-              include: { addresses: true },
-            },
-            items: {
-              include: { product: true },
-            },
-          },
+          include: { addresses: true },
         });
+      }
 
-        return order;
-      });
+      if (data.orderType === 'DELIVERY' && data.address) {
+        const existingAddresses = customer.addresses || [];
+        if (existingAddresses.length < 3) {
+          const fullAddressText =
+            data.address.address ||
+            `${data.address.street || ''} ${data.address.number || ''} ${
+              data.address.apartment ? 'Depto ' + data.address.apartment : ''
+            }`.trim();
 
-      formattedOrder = {
-        ...createdOrder,
-        orderType: createdOrder.deliveryType,
-        subtotal: Number(createdOrder.subtotal),
-        deliveryFee: Number(createdOrder.deliveryFee),
-        total: Number(createdOrder.total),
-        items: createdOrder.items.map((it) => ({
-          ...it,
-          productName: it.product?.name || 'Producto',
-          unitPrice: Number(it.unitPrice),
-          subtotal: Number(it.unitPrice) * it.quantity,
-          options: (it.options as any) || null,
-        })),
-      };
-    } catch (dbError) {
-      console.warn(
-        'Base de datos PostgreSQL no conectada aún. Operando en modo desarrollo seguro para emitir WhatsApp:',
-        dbError
-      );
+          await tx.address.create({
+            data: {
+              customerId: customer.id,
+              address: fullAddressText || 'Dirección de Entrega',
+              commune: data.address.commune || data.address.city || 'Santiago',
+              reference: data.address.reference,
+            },
+          });
+        }
+      }
 
-      const mockOrderNumber = Math.floor(1000 + Math.random() * 9000);
-      let calcSubtotal = 0;
+      let subtotal = 0;
+      const orderItemsData = data.items.map((item) => {
+        const prod = productMap.get(item.productId)!;
+        const basePrice = Number(prod.price);
 
-      const fallbackItems = data.items.map((item, idx) => {
-        const fallbackBasePrice = 8990;
-        const optionsPrice = (item.options || []).reduce(
-          (sum, o) => sum + (Number(o.price) || 0),
-          0
-        );
-        const fallbackPrice = fallbackBasePrice + optionsPrice;
-        const lineTotal = fallbackPrice * item.quantity;
-        calcSubtotal += lineTotal;
+        // Construir mapa de opciones válidas y precios autoritativos desde la BD
+        const validOptionsMap = new Map<
+          string,
+          { id: string; groupId: string; groupName: string; name: string; price: number }
+        >();
+        for (const group of prod.optionGroups || []) {
+          for (const opt of group.options || []) {
+            if (opt.isAvailable) {
+              validOptionsMap.set(opt.id, {
+                id: opt.id,
+                groupId: group.id,
+                groupName: group.name,
+                name: opt.name,
+                price: Math.max(0, Number(opt.price)),
+              });
+            }
+          }
+        }
+
+        const verifiedOptions = (item.options || [])
+          .map((clientOpt) => validOptionsMap.get(clientOpt.id))
+          .filter((opt): opt is NonNullable<typeof opt> => Boolean(opt));
+
+        const optionsPrice = verifiedOptions.reduce((sum, o) => sum + o.price, 0);
+        const priceNum = basePrice + optionsPrice;
+        const itemSubtotal = priceNum * item.quantity;
+        subtotal += itemSubtotal;
 
         let fullNotes = item.notes || '';
-        if (item.options && item.options.length > 0) {
-          const modsText = item.options
+        if (verifiedOptions.length > 0) {
+          const modsText = verifiedOptions
             .map((o) => (o.price > 0 ? `+ ${o.name} ($${o.price})` : o.name))
             .join(', ');
           fullNotes = fullNotes ? `[${modsText}] ${fullNotes}` : `[${modsText}]`;
         }
 
         return {
-          id: `item-${idx}`,
           productId: item.productId,
-          productName: `Producto #${idx + 1}`,
-          unitPrice: fallbackPrice,
           quantity: item.quantity,
-          subtotal: lineTotal,
+          unitPrice: priceNum,
           notes: fullNotes || null,
-          options: item.options || null,
+          options: verifiedOptions.length > 0 ? (verifiedOptions as any) : null,
         };
       });
 
-      const deliveryFee = data.orderType === 'DELIVERY' ? 2000 : 0;
+      const deliveryFee =
+        data.orderType === 'DELIVERY'
+          ? Number(2000) //TODO: agregar valor del delivery por tenant
+          : 0;
+      const total = subtotal + deliveryFee;
 
-      formattedOrder = {
-        id: `mock-${Date.now()}`,
-        orderNumber: mockOrderNumber,
-        customerId: `cust-${Date.now()}`,
-        orderType: data.orderType,
-        status: 'PENDING',
-        paymentMethod: data.paymentMethod,
-        subtotal: calcSubtotal,
-        deliveryFee: deliveryFee,
-        total: calcSubtotal + deliveryFee,
-        notes: data.notes || null,
-        createdAt: new Date().toISOString(),
-        customer: {
-          id: `cust-${Date.now()}`,
-          name: data.customer.name,
-          phone: cleanPhone,
-          rut: data.customer.rut || null,
+      const order = await tx.order.create({
+        data: {
+          restaurantId,
+          customerId: customer.id,
+          status: 'PENDING',
+          deliveryType: data.orderType,
+          paymentMethod: data.paymentMethod,
+          subtotal: subtotal,
+          deliveryFee: deliveryFee,
+          total: total,
+          notes: data.notes,
+          items: {
+            create: orderItemsData,
+          },
         },
-        items: fallbackItems,
-      };
-    }
+        include: {
+          customer: {
+            include: { addresses: true },
+          },
+          items: {
+            include: { product: true },
+          },
+        },
+      });
+
+      return order;
+    });
+
+    formattedOrder = {
+      ...createdOrder,
+      orderType: createdOrder.deliveryType,
+      subtotal: Number(createdOrder.subtotal),
+      deliveryFee: Number(createdOrder.deliveryFee),
+      total: Number(createdOrder.total),
+      items: createdOrder.items.map((it) => ({
+        ...it,
+        productName: it.product?.name || 'Producto',
+        unitPrice: Number(it.unitPrice),
+        subtotal: Number(it.unitPrice) * it.quantity,
+        options: (it.options as any) || null,
+      })),
+    };
 
     const whatsappUrl = generateOrderWhatsAppUrl({
       order: formattedOrder,

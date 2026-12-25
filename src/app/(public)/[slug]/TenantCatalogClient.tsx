@@ -50,7 +50,7 @@ export default function TenantCatalogClient({
   );
   const totalItems = tenantItems.reduce((acc, curr) => acc + curr.quantity, 0);
   const subtotal = tenantItems.reduce(
-    (acc, curr) => acc + Number(curr.product.price) * curr.quantity,
+    (acc, curr) => acc + (curr.unitPrice ?? Number(curr.product.price)) * curr.quantity,
     0
   );
   const [categories] = useState<any[]>(initialCategories);

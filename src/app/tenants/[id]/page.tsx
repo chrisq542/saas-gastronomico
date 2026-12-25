@@ -69,10 +69,10 @@ export default function TenantDetailPage({ params }: { params: { id: string } })
   // Toast feedback
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const showToast = (type: 'success' | 'error', text: string) => {
+  const showToast = useCallback((type: 'success' | 'error', text: string) => {
     setToastMessage({ type, text });
     setTimeout(() => setToastMessage(null), 3500);
-  };
+  }, []);
 
   // Carga de Detalle del Tenant
   const fetchTenantDetail = useCallback(async () => {

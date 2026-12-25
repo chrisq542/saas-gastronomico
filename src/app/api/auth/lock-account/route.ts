@@ -1,8 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { sendAccountLockedEmail } from '@/lib/mail/resend';
+import { DEMO_TENANT_SLUG, verifyAccountLockToken } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -18,10 +28,14 @@ export async function GET(req: NextRequest) {
     }
 
     const cleanEmail = email.trim().toLowerCase();
+    const safeEmail = escapeHtml(cleanEmail);
 
     // 1. Buscar usuario
     const user = await prisma.user.findUnique({
       where: { email: cleanEmail },
+      include: {
+        restaurant: { select: { slug: true } },
+      },
     });
 
     if (!user) {
@@ -31,19 +45,36 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 2. Si ya está bloqueada
+    // 2. Proteger cuentas del entorno Demo Sandbox
+    if (user.restaurant?.slug === DEMO_TENANT_SLUG) {
+      return new NextResponse(
+        renderStatusHtml('Acción no permitida', 'Las cuentas de demostración no pueden bloquearse mediante este enlace.', false),
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 403 }
+      );
+    }
+
+    // 3. Verificar firma criptográfica HMAC-SHA256 del enlace
+    const isValidSig = await verifyAccountLockToken(sig, user.id, user.createdAt.getTime());
+    if (!isValidSig) {
+      return new NextResponse(
+        renderStatusHtml('Enlace inválido', 'La firma de seguridad del enlace de bloqueo no es válida o fue alterada.', false),
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 403 }
+      );
+    }
+
+    // 4. Si ya está bloqueada
     if (user.isLocked) {
       return new NextResponse(
         renderStatusHtml(
           'Cuenta Previamente Bloqueada',
-          `La cuenta <strong>${cleanEmail}</strong> ya se encontraba bloqueada por seguridad. Ponte en contacto con soporte@afxapp.cl para el proceso de reactivación.`,
+          `La cuenta <strong>${safeEmail}</strong> ya se encontraba bloqueada por seguridad. Ponte en contacto con soporte@afxapp.cl para el proceso de reactivación.`,
           true
         ),
         { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
       );
     }
 
-    // 3. Bloquear la cuenta en la base de datos
+    // 5. Bloquear la cuenta en la base de datos
     await prisma.user.update({
       where: { id: user.id },
       data: {
@@ -52,7 +83,7 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    // 4. Enviar correo confirmando el bloqueo de seguridad e instrucciones de contacto
+    // 6. Enviar correo confirmando el bloqueo de seguridad e instrucciones de contacto
     try {
       await sendAccountLockedEmail(cleanEmail);
     } catch (err) {
@@ -62,7 +93,7 @@ export async function GET(req: NextRequest) {
     return new NextResponse(
       renderStatusHtml(
         '¡Cuenta Bloqueada con Éxito!',
-        `Hemos bloqueado preventivamente la cuenta <strong>${cleanEmail}</strong>. Nadie podrá acceder al sistema con estas credenciales. Hemos enviado una confirmación a tu correo con instrucciones para contactar a soporte@afxapp.cl cuando desees reactivarla.`,
+        `Hemos bloqueado preventivamente la cuenta <strong>${safeEmail}</strong>. Nadie podrá acceder al sistema con estas credenciales. Hemos enviado una confirmación a tu correo con instrucciones para contactar a soporte@afxapp.cl cuando desees reactivarla.`,
         true
       ),
       { headers: { 'Content-Type': 'text/html; charset=utf-8' } }

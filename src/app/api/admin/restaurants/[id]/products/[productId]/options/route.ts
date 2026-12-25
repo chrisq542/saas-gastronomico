@@ -1,22 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
+import { revalidateTag } from 'next/cache';
 import { prisma } from '@/lib/prisma';
+import { verifyTenantAdminAccess } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
-
-function getAuth() {
-  const cookieStore = cookies();
-  const sessionCookie = cookieStore.get('auth_session');
-
-  if (!sessionCookie || !sessionCookie.value) return null;
-  try {
-    const user = JSON.parse(sessionCookie.value);
-    if (user.role === 'SUPERADMIN' || user.role === 'STORE_ADMIN') return user;
-  } catch {
-    return null;
-  }
-  return null;
-}
 
 // GET /api/admin/restaurants/[id]/products/[productId]/options
 export async function GET(
@@ -24,6 +11,14 @@ export async function GET(
   { params }: { params: { id: string; productId: string } }
 ) {
   try {
+    const access = await verifyTenantAdminAccess(params.id);
+    if (!access.authorized) {
+      return NextResponse.json(
+        { success: false, message: access.error || 'Acceso no autorizado' },
+        { status: access.status || 403 }
+      );
+    }
+
     const product = await prisma.product.findFirst({
       where: { id: params.productId, restaurantId: params.id },
       include: {
@@ -63,11 +58,11 @@ export async function POST(
   { params }: { params: { id: string; productId: string } }
 ) {
   try {
-    const auth = getAuth();
-    if (!auth) {
+    const access = await verifyTenantAdminAccess(params.id);
+    if (!access.authorized) {
       return NextResponse.json(
-        { success: false, message: 'Acceso no autorizado' },
-        { status: 403 }
+        { success: false, message: access.error || 'Acceso no autorizado' },
+        { status: access.status || 403 }
       );
     }
 
@@ -136,6 +131,7 @@ export async function POST(
           include: { options: true },
         });
 
+        revalidateTag('tenant-catalog');
         return NextResponse.json({
           success: true,
           message: 'Plantilla de hamburguesas agregada con éxito',
@@ -165,7 +161,7 @@ export async function POST(
           options: {
             create: options.map((opt: any, idx: number) => ({
               name: opt.name.trim(),
-              price: Number(opt.price) || 0,
+              price: Math.max(0, Number(opt.price) || 0),
               isAvailable: opt.isAvailable !== false,
               sortOrder: idx + 1,
             })),
@@ -176,6 +172,7 @@ export async function POST(
         },
       });
 
+      revalidateTag('tenant-catalog');
       return NextResponse.json({
         success: true,
         message: 'Grupo de opciones creado con éxito',
@@ -209,11 +206,12 @@ export async function POST(
         data: {
           groupId: group.id,
           name: name.trim(),
-          price: Number(price) || 0,
+          price: Math.max(0, Number(price) || 0),
           isAvailable: Boolean(isAvailable),
         },
       });
 
+      revalidateTag('tenant-catalog');
       return NextResponse.json({
         success: true,
         message: 'Opción agregada exitosamente',
@@ -239,11 +237,22 @@ export async function PATCH(
   { params }: { params: { id: string; productId: string } }
 ) {
   try {
-    const auth = getAuth();
-    if (!auth) {
+    const access = await verifyTenantAdminAccess(params.id);
+    if (!access.authorized) {
       return NextResponse.json(
-        { success: false, message: 'Acceso no autorizado' },
-        { status: 403 }
+        { success: false, message: access.error || 'Acceso no autorizado' },
+        { status: access.status || 403 }
+      );
+    }
+
+    const product = await prisma.product.findFirst({
+      where: { id: params.productId, restaurantId: params.id },
+      select: { id: true },
+    });
+    if (!product) {
+      return NextResponse.json(
+        { success: false, message: 'Producto no encontrado en este restaurante' },
+        { status: 404 }
       );
     }
 
@@ -265,6 +274,7 @@ export async function PATCH(
         include: { options: true },
       });
 
+      revalidateTag('tenant-catalog');
       return NextResponse.json({
         success: true,
         message: 'Grupo actualizado con éxito',
@@ -272,11 +282,25 @@ export async function PATCH(
       });
     }
 
-    // Actualizar Opción
+    // Actualizar Opción (verificando pertenencia al producto y restaurante)
     if (optionId) {
+      const existingOption = await prisma.productOption.findFirst({
+        where: {
+          id: optionId,
+          group: { productId: params.productId },
+        },
+        select: { id: true },
+      });
+      if (!existingOption) {
+        return NextResponse.json(
+          { success: false, message: 'Opción no encontrada en este producto' },
+          { status: 404 }
+        );
+      }
+
       const updateData: any = {};
       if (body.name !== undefined) updateData.name = body.name.trim();
-      if (body.price !== undefined) updateData.price = Number(body.price);
+      if (body.price !== undefined) updateData.price = Math.max(0, Number(body.price) || 0);
       if (body.isAvailable !== undefined) updateData.isAvailable = Boolean(body.isAvailable);
       if (body.sortOrder !== undefined) updateData.sortOrder = Number(body.sortOrder);
 
@@ -285,6 +309,7 @@ export async function PATCH(
         data: updateData,
       });
 
+      revalidateTag('tenant-catalog');
       return NextResponse.json({
         success: true,
         message: 'Opción actualizada con éxito',
@@ -310,11 +335,33 @@ export async function DELETE(
   { params }: { params: { id: string; productId: string } }
 ) {
   try {
-    const auth = getAuth();
-    if (!auth) {
+    const access = await verifyTenantAdminAccess(params.id);
+    if (!access.authorized) {
       return NextResponse.json(
-        { success: false, message: 'Acceso no autorizado' },
+        { success: false, message: access.error || 'Acceso no autorizado' },
+        { status: access.status || 403 }
+      );
+    }
+
+    if (access.isDemo) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            'Modo Demo (Sandbox): Por seguridad, la eliminación de opciones está deshabilitada en la tienda de prueba.',
+        },
         { status: 403 }
+      );
+    }
+
+    const product = await prisma.product.findFirst({
+      where: { id: params.productId, restaurantId: params.id },
+      select: { id: true },
+    });
+    if (!product) {
+      return NextResponse.json(
+        { success: false, message: 'Producto no encontrado en este restaurante' },
+        { status: 404 }
       );
     }
 
@@ -326,6 +373,7 @@ export async function DELETE(
       await prisma.productOptionGroup.delete({
         where: { id: groupId, productId: params.productId },
       });
+      revalidateTag('tenant-catalog');
       return NextResponse.json({
         success: true,
         message: 'Grupo de opciones eliminado con éxito',
@@ -333,9 +381,24 @@ export async function DELETE(
     }
 
     if (optionId) {
+      const existingOption = await prisma.productOption.findFirst({
+        where: {
+          id: optionId,
+          group: { productId: params.productId },
+        },
+        select: { id: true },
+      });
+      if (!existingOption) {
+        return NextResponse.json(
+          { success: false, message: 'Opción no encontrada en este producto' },
+          { status: 404 }
+        );
+      }
+
       await prisma.productOption.delete({
         where: { id: optionId },
       });
+      revalidateTag('tenant-catalog');
       return NextResponse.json({
         success: true,
         message: 'Opción eliminada con éxito',

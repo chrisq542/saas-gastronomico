@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidateTag } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { verifyTenantAdminAccess } from '@/lib/auth';
 
@@ -85,6 +86,7 @@ export async function POST(
       },
     });
 
+    revalidateTag('tenant-catalog');
     return NextResponse.json(
       { success: true, message: 'Categoría creada con éxito', data: newCategory },
       { status: 201 }
@@ -132,6 +134,7 @@ export async function PATCH(
       data: updateData,
     });
 
+    revalidateTag('tenant-catalog');
     return NextResponse.json({
       success: true,
       message: 'Categoría actualizada correctamente',
@@ -184,6 +187,7 @@ export async function DELETE(
       where: { id: categoryId, restaurantId: params.id },
     });
 
+    revalidateTag('tenant-catalog');
     return NextResponse.json({
       success: true,
       message: 'Categoría eliminada correctamente',

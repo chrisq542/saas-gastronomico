@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidateTag } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { DEMO_TENANT_SLUG, getSessionUser } from '@/lib/auth';
 
@@ -128,6 +129,8 @@ export async function PATCH(
       data: dataToUpdate,
     });
 
+    revalidateTag('tenant-catalog');
+
     return NextResponse.json({
       success: true,
       message: 'Restaurante actualizado con éxito',
@@ -173,6 +176,8 @@ export async function DELETE(
     await prisma.restaurant.delete({
       where: { id: params.id },
     });
+
+    revalidateTag('tenant-catalog');
 
     return NextResponse.json({
       success: true,

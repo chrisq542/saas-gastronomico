@@ -107,10 +107,12 @@ export default function TenantSalesTab({
 }: TenantSalesTabProps) {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [period, setPeriod] = useState<string>('all');
 
   const fetchAnalytics = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await fetch(
         `/api/admin/restaurants/${tenantId}/analytics?period=${period}`
@@ -119,10 +121,14 @@ export default function TenantSalesTab({
       if (json.success && json.data) {
         setData(json.data);
       } else {
-        showToast('error', json.message || 'Error al cargar métricas de ventas.');
+        const msg = json.message || 'Error al cargar métricas de ventas.';
+        setError(msg);
+        showToast('error', msg);
       }
     } catch {
-      showToast('error', 'Error al conectar con el servidor.');
+      const msg = 'Error al conectar con el servidor.';
+      setError(msg);
+      showToast('error', msg);
     } finally {
       setLoading(false);
     }
@@ -163,6 +169,26 @@ export default function TenantSalesTab({
         <p className="text-xs text-zinc-500 mt-1">
           Calculando pedidos registrados, productos más vendidos y facturación de {tenantName}.
         </p>
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    return (
+      <div className="bg-white dark:bg-[#121215] border border-rose-200 dark:border-rose-900/60 rounded-2xl p-12 text-center shadow-xs space-y-3">
+        <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h4 className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
+          No se pudieron cargar las métricas
+        </h4>
+        <p className="text-xs text-zinc-500">{error}</p>
+        <button
+          type="button"
+          onClick={fetchAnalytics}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-xs font-medium transition"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Reintentar</span>
+        </button>
       </div>
     );
   }

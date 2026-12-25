@@ -201,3 +201,60 @@ export function getSessionCookieOptions(maxAgeSeconds = 60 * 60 * 24 * 7) {
     path: '/',
   };
 }
+
+/**
+ * Firma un token HMAC-SHA256 de un solo uso/temporal para bloqueo de emergencia de cuenta
+ */
+export async function signAccountLockToken(
+  userId: string,
+  resetRecordId: string,
+  createdAtMs: number
+): Promise<string> {
+  const payload = `${userId}:${resetRecordId}:${createdAtMs}`;
+  const encoded = base64UrlEncode(payload);
+  const key = await getCryptoKey();
+  const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`lock:${encoded}`));
+  return `${encoded}.${arrayBufferToBase64Url(sigBuf)}`;
+}
+
+/**
+ * Verifica un token HMAC-SHA256 de bloqueo de emergencia de cuenta
+ */
+export async function verifyAccountLockToken(
+  token: string | null | undefined,
+  expectedUserId: string,
+  expectedCreatedAtMs: number
+): Promise<boolean> {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return false;
+
+  try {
+    const key = await getCryptoKey();
+    const expectedSigBuf = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      new TextEncoder().encode(`lock:${encoded}`)
+    );
+    const expectedSig = arrayBufferToBase64Url(expectedSigBuf);
+
+    if (providedSig.length !== expectedSig.length) return false;
+    let mismatch = 0;
+    for (let i = 0; i < providedSig.length; i++) {
+      mismatch |= providedSig.charCodeAt(i) ^ expectedSig.charCodeAt(i);
+    }
+    if (mismatch !== 0) return false;
+
+    const decoded = base64UrlDecode(encoded);
+    const [userId, resetRecordId, createdAtStr] = decoded.split(':');
+    return Boolean(
+      resetRecordId &&
+        userId === expectedUserId &&
+        Number(createdAtStr) === expectedCreatedAtMs
+    );
+  } catch {
+    return false;
+  }
+}

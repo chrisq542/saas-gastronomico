@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
 import { sendPasswordChangedEmail } from '@/lib/mail/resend';
 import { extractClientGeo } from '@/lib/utils/geo';
+import { DEMO_TENANT_SLUG, signAccountLockToken } from '@/lib/auth';
 
 const MAX_ATTEMPTS = 5;
 
@@ -102,9 +103,12 @@ export async function POST(req: Request) {
     // 6. Actualizar usuario en PostgreSQL
     const user = await prisma.user.findUnique({
       where: { email: cleanEmail },
+      include: {
+        restaurant: { select: { slug: true } },
+      },
     });
 
-    if (!user) {
+    if (!user || user.restaurant?.slug === DEMO_TENANT_SLUG) {
       return NextResponse.json(
         { error: 'No se encontró el usuario para restablecer la contraseña.' },
         { status: 404 }
@@ -125,9 +129,13 @@ export async function POST(req: Request) {
     // 8. Enviar correo de confirmación de cambio con datos de IP/Ubicación y botón de bloqueo de emergencia
     try {
       const geo = extractClientGeo(req.headers);
-      
-      // Token temporal para permitir el bloqueo directo de la cuenta si el usuario no fue quien la cambió
-      const lockSignature = Buffer.from(`${user.id}:${resetRecord.id}:${user.createdAt.getTime()}`).toString('base64url');
+
+      // Token HMAC-SHA256 firmado para permitir el bloqueo directo si el usuario no autorizó el cambio
+      const lockSignature = await signAccountLockToken(
+        user.id,
+        resetRecord.id,
+        user.createdAt.getTime()
+      );
       const origin = req.headers.get('origin') || (process.env.NODE_ENV === 'production' ? 'https://afxapp.cl' : 'http://localhost:3000');
       const lockAccountUrl = `${origin}/api/auth/lock-account?email=${encodeURIComponent(cleanEmail)}&sig=${encodeURIComponent(lockSignature)}`;
 
